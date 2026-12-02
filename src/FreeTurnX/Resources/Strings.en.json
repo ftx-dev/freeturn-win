@@ -279,5 +279,22 @@
   "Спрашивать": "Ask every time",
   "Обновлениями управляет Microsoft Store.": "Updates are managed by Microsoft Store.",
   "Службой управляет установщик MSIX.": "The service is managed by the MSIX installer.",
-  "Загрузка остановилась: сервер не отвечает. Повторите попытку.": "The download stalled: the server is not responding. Please try again."
+  "Загрузка остановилась: сервер не отвечает. Повторите попытку.": "The download stalled: the server is not responding. Please try again.",
+  "Аккаунт VK": "VK account",
+  "Войти через VK": "Sign in with VK",
+  "Создать звонок": "Create call",
+  "Выйти из VK": "Sign out of VK",
+  "Звонок создаётся от вашего аккаунта.": "The call is created from your account.",
+  "Войдите, чтобы использовать аккаунт VK вместо анонимной сессии.": "Sign in to use your VK account instead of an anonymous session.",
+  "Вход через VK создаёт звонок от вашего аккаунта и подставляет ссылку. Такой звонок не завершается, когда вы выходите из него в браузере.": "VK sign-in creates a call from your account and fills in the link. The call keeps working after you leave it in the browser.",
+  "Создаём звонок от аккаунта VK…": "Creating a call from the VK account…",
+  "Ссылка подставлена из аккаунта VK.": "The link from the VK account is filled in.",
+  "Сессия VK истекла. Войдите снова.": "The VK session expired. Sign in again.",
+  "Вход через VK отменён.": "VK sign-in was cancelled.",
+  "Нет соединения с VK.": "Cannot reach VK.",
+  "VK вернул неожиданный ответ.": "VK returned an unexpected response.",
+  "Не удалось создать звонок: %@": "Could not create the call: %@",
+  "Войти в VK": "Sign in to VK",
+  "Подтвердите вход в аккаунт VK. Ссылка на звонок подставится сама.": "Confirm the VK account. The call link will be filled in automatically.",
+  "Не удалось открыть окно входа VK.": "Could not open the VK sign-in window."
 }

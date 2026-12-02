@@ -1,10 +1,12 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using FreeTurn.Core;
+using FreeTurnX.Services;
 using Microsoft.Win32;
 using static FreeTurnX.Strings;
 
@@ -29,6 +31,10 @@ public sealed class ServerDetailView : UserControl, IDisposable
     /// <summary>Параметры сервера под живым подключением менять нельзя: ядро и движок уже запущены с ними.</summary>
     bool Locked => model.Connection.State.IsActive && model.Connection.ActiveServerId == serverId;
     bool lockedShown;
+    bool vkBusy;
+    string? vkNote;
+    bool vkNoteIsError;
+    int vkGeneration;
 
     void OnModelChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
@@ -40,9 +46,9 @@ public sealed class ServerDetailView : UserControl, IDisposable
         if (e.PropertyName == nameof(AppModel.Connection) && Locked != lockedShown) Render();
     }
 
-    void Save(Action<Server> change, bool rerender = false)
+    void Save(Action<Server> change, bool rerender = false, bool evenIfLocked = false)
     {
-        if (Locked) return;
+        if (Locked && !evenIfLocked) return;
         change(server);
         model.Servers.Update(server.Copy());
         model.NotifyServers();
@@ -78,8 +84,11 @@ public sealed class ServerDetailView : UserControl, IDisposable
                 v => Save(s => s.Client.Provider = v, rerender: true))),
         };
         if (relay) connection.Add(Ui.Row(L("Ссылка на звонок"), Secret(c.CallLink, v => Save(s => s.Client.CallLink = v.Trim()))));
+        if (relay) connection.Add(VkAccountRow());
         page.Add(Ui.Card([.. connection]));
         if (relay) page.Add(Ui.Hint(L("Создайте звонок, скопируйте ссылку и не завершайте его.")));
+        if (relay) page.Add(Ui.Hint(L("Вход через VK создаёт звонок от вашего аккаунта и подставляет ссылку. Такой звонок не завершается, когда вы выходите из него в браузере.")));
+        if (relay && vkNote is not null) page.Add(Ui.Hint(vkNote, vkNoteIsError ? Ui.Orange : Ui.Green));
 
         if (relay)
         {
@@ -173,6 +182,101 @@ public sealed class ServerDetailView : UserControl, IDisposable
         Content = scroll;
         scroll.UpdateLayout();
         scroll.ScrollToVerticalOffset(offset);
+    }
+
+    UIElement VkAccountRow()
+    {
+        var signedIn = VkAccount.HasToken(model.Store.Directory);
+        var buttons = new WrapPanel { Orientation = Orientation.Horizontal };
+        var primary = Ui.Button(signedIn ? L("Создать звонок") : L("Войти через VK"), () => StartVk(signedIn), accent: true);
+        primary.IsEnabled = !vkBusy;
+        buttons.Children.Add(primary);
+        if (signedIn)
+        {
+            var leave = Ui.Button(L("Выйти из VK"), SignOutVk);
+            leave.IsEnabled = !vkBusy;
+            buttons.Children.Add(leave);
+        }
+        var description = signedIn
+            ? L("Звонок создаётся от вашего аккаунта.")
+            : L("Войдите, чтобы использовать аккаунт VK вместо анонимной сессии.");
+        return Ui.Row(L("Аккаунт VK"), buttons, description);
+    }
+
+    void SignOutVk()
+    {
+        vkGeneration++;
+        vkBusy = false;
+        vkNote = null;
+        VkAccount.SignOut(model.Store.Directory);
+        Render();
+    }
+
+    void StartVk(bool useSavedSession)
+    {
+        if (vkBusy || Locked) return;
+        var generation = ++vkGeneration;
+        var directory = model.Store.Directory;
+        _ = Run();
+
+        async Task Run()
+        {
+            var token = useSavedSession ? VkAccount.Load(directory) : null;
+            if (token is null)
+            {
+                var window = new VkAuthWindow(directory) { Owner = Window.GetWindow(this) ?? Application.Current.MainWindow };
+                var accepted = window.ShowDialog() == true;
+                if (generation != vkGeneration || !IsLoaded) return;
+                if (!accepted || window.Token is not { Length: > 0 } fresh)
+                {
+                    vkNote = L("Вход через VK отменён.");
+                    vkNoteIsError = true;
+                    Render();
+                    return;
+                }
+                token = fresh;
+                VkAccount.Save(directory, token);
+            }
+
+            vkBusy = true;
+            vkNote = L("Создаём звонок от аккаунта VK…");
+            vkNoteIsError = false;
+            Render();
+            VkCallOutcome outcome;
+            try { outcome = await VkAccount.CreateCallAsync(token); }
+            catch (System.Net.Http.HttpRequestException) { outcome = VkCallOutcome.Unreachable(); }
+            catch (TaskCanceledException) { outcome = VkCallOutcome.Unreachable(); }
+            if (generation != vkGeneration || !IsLoaded) return;
+            vkBusy = false;
+            ApplyVk(outcome);
+        }
+    }
+
+    void ApplyVk(VkCallOutcome outcome)
+    {
+        if (outcome.Status == VkCallStatus.Created && outcome.JoinLink is { Length: > 0 } link)
+        {
+            vkNote = L("Ссылка подставлена из аккаунта VK.");
+            vkNoteIsError = false;
+            Save(s => s.Client.CallLink = link.Trim(), rerender: true, evenIfLocked: true);
+            return;
+        }
+        if (outcome.SessionExpired)
+        {
+            VkAccount.ClearToken(model.Store.Directory);
+            vkNote = L("Сессия VK истекла. Войдите снова.");
+            vkNoteIsError = true;
+            Render();
+            return;
+        }
+        vkNote = outcome.Status switch
+        {
+            VkCallStatus.Rejected => F("Не удалось создать звонок: %@", outcome.ErrorMessage.Length > 0 ? outcome.ErrorMessage : outcome.ErrorCode.ToString()),
+            VkCallStatus.Malformed => L("VK вернул неожиданный ответ."),
+            _ => L("Нет соединения с VK."),
+        };
+        vkNoteIsError = true;
+        Render();
     }
 
     UIElement TunnelEditor()
