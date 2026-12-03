@@ -228,5 +228,46 @@ public class ControllerTests
         Assert.Null(CoreEvent.Decode("""{"ev":"state","state":"weird"}"""));
         Assert.Equal("""{"cmd":"start","config":"{\u0022a\u0022:1}","ifIndex":14}""", new CoreCommand.Start("""{"a":1}""", 14).Encoded());
         Assert.Equal("""{"cmd":"reconnect","dns":"1.1.1.1,8.8.8.8","ifIndex":7}""", new CoreCommand.Reconnect(7, ["1.1.1.1", "8.8.8.8"]).Encoded());
+        Assert.Equal("""{"cmd":"vkSet","cookies":"remixsid=a","ua":"ua"}""", new CoreCommand.VkSet("remixsid=a", "ua").Encoded());
+        Assert.Equal(new CoreEvent.State(CorePhase.AuthRequired, 0, 0, ""), CoreEvent.Decode("""{"ev":"state","state":"auth_required"}"""));
+        Assert.Equal(new CoreEvent.VkStatus(true), CoreEvent.Decode("""{"ev":"vkStatus","active":true}"""));
+        Assert.IsType<CoreEvent.VkAuth>(CoreEvent.Decode("""{"ev":"vkAuth"}"""));
+        Assert.Null(CoreEvent.Decode("""{"ev":"vkCookies","cookies":"remixsid=hidden"}"""));
+    }
+
+    [Fact]
+    public async Task RelayWithoutAccountAsksForVkAndDoesNotStart()
+    {
+        var asked = 0;
+        c.VkAuthRequired += () => asked++;
+        await c.ConnectAsync(server, Presets.AllViaVpn, new AppSettings(), T.Hex32, hasVkSession: false);
+        Assert.Equal(1, asked);
+        Assert.IsType<ConnectionState.Off>(c.State);
+        Assert.False(core.Launched);
+        await c.CancelVkLoginAsync();
+        Assert.Equal(new ConnectionState.Failed(new ConnectionFailure.NoVkAccount()), c.State);
+    }
+
+    [Fact]
+    public async Task DirectDoesNotNeedVkAccount()
+    {
+        server.Client.Provider = Provider.Direct;
+        await c.ConnectAsync(server, Presets.AllViaVpn, new AppSettings(), T.Hex32, hasVkSession: false);
+        Assert.True(core.Launched);
+    }
+
+    [Fact]
+    public async Task AuthRequiredKeepsTheTunnelDownAndAsksOnce()
+    {
+        var asked = 0;
+        c.VkAuthRequired += () => asked++;
+        await Connect();
+        await c.HandleCoreEventAsync(new CoreEvent.VkAuth());
+        await c.HandleCoreEventAsync(new CoreEvent.State(CorePhase.AuthRequired, 0, 12, ""));
+        Assert.Equal(1, asked);
+        Assert.IsType<ConnectionState.Connecting>(c.State);
+        Assert.Empty(engine.Started);
+        c.PushVkSession("remixsid=a", "ua");
+        Assert.Contains(core.Commands, command => command is CoreCommand.VkSet);
     }
 }

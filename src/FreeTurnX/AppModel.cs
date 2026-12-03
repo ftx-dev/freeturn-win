@@ -57,9 +57,13 @@ public sealed class AppModel : INotifyPropertyChanged
     public string DaemonStatusText { get; private set; } = "…";
     public int? PingMs { get; private set; }
     readonly SleepWatcher sleepWatcher;
+    readonly SynchronizationContext ui;
+    bool vkPromptOpen;
+    bool vkLoginForConnect;
 
     public AppModel(SynchronizationContext ui, string? dataDirectory = null)
     {
+        this.ui = ui;
         Store = new Store(dataDirectory ?? Environment.GetEnvironmentVariable("FREETURN_DATA_DIR") ?? Store.DefaultDirectory);
         LogFile = new LogFile(Path.Combine(Store.Directory, "logs"));
         var stateDir = Path.Combine(Store.Directory, "core-state");
@@ -76,9 +80,10 @@ public sealed class AppModel : INotifyPropertyChanged
         Connection.StatsChanged += () => Changed(nameof(Connection));
         Connection.LogReceived += Log;
         Connection.CaptchaChanged += HandleCaptcha;
+        Connection.VkAuthRequired += () => PromptVkLogin(forConnect: true);
         sleepWatcher = new SleepWatcher(ui, slept => Connection.SystemDidWake(slept));
         Log(new LogLine(DateTime.Now, LogLevel.Info, LogSource.App,
-            $"FreeTurnX {Updater.CurrentVersion} запущен, ядро v4.1.5, сеть {network.Current()?.Name ?? "нет"}"));
+            $"FreeTurnX {Updater.CurrentVersion} запущен, ядро v5.0.0, сеть {network.Current()?.Name ?? "нет"}"));
     }
 
     public void Start()
@@ -154,7 +159,52 @@ public sealed class AppModel : INotifyPropertyChanged
         if (ActiveServer is not { } server) return;
         // Экранный лог - про текущую сессию; файл на диске хранит и прошлые.
         Logs.Clear();
-        await Connection.ConnectAsync(server, Routing.ProfileFor(server), Settings, Store.OwnClientId());
+        await Connection.ConnectAsync(server, Routing.ProfileFor(server), Settings, Store.OwnClientId(), VkAccount.HasAccount(Store.Directory));
+    }
+
+    public void AcceptVkSession(string cookies, string userAgent)
+    {
+        VkAccount.Save(Store.Directory, cookies, userAgent);
+        Connection.PushVkSession(cookies, userAgent);
+        Changed(nameof(Connection));
+    }
+
+    public async Task SignOutVkAsync()
+    {
+        VkAccount.SignOut(Store.Directory);
+        var relay = Connection.State.IsActive && !Connection.IsSocks5 && ActiveServer?.Client.Provider == Provider.Relay;
+        Connection.ClearVkSession();
+        if (relay) await Connection.DisconnectAsync();
+        Changed(nameof(Connection));
+    }
+
+    void PromptVkLogin(bool forConnect)
+    {
+        vkLoginForConnect = forConnect;
+        if (vkPromptOpen) return;
+        vkPromptOpen = true;
+        ui.Post(_ => FinishVkLogin(), null);
+    }
+
+    void FinishVkLogin()
+    {
+        try
+        {
+            var window = new VkAuthWindow(Store.Directory);
+            if (Application.Current?.MainWindow is { IsLoaded: true } owner) window.Owner = owner;
+            var accepted = window.ShowDialog() == true && window.Cookies is { Length: > 0 };
+            if (!accepted)
+            {
+                if (vkLoginForConnect) _ = Connection.CancelVkLoginAsync();
+                return;
+            }
+            AcceptVkSession(window.Cookies!, window.UserAgent);
+            if (vkLoginForConnect && !Connection.State.IsActive) _ = ConnectAsync();
+        }
+        finally
+        {
+            vkPromptOpen = false;
+        }
     }
 
     public async Task ConnectSocks5Async()
@@ -199,7 +249,7 @@ public sealed class AppModel : INotifyPropertyChanged
     /// <summary>Строка лога: на экран и в файл. Секреты прячутся до записи, а не при показе.</summary>
     public void Log(LogLine line)
     {
-        var text = line.Text;
+        var text = Redactor.HideCookies(line.Text);
         if (Settings.Socks5.Password.Length > 0)
             text = Redactor.Redact(text, [Settings.Socks5.Password], maskAddresses: false);
         if (Settings.PrivacyMode) text = Redactor.Redact(text, Secrets);
@@ -420,6 +470,7 @@ public sealed class AppModel : INotifyPropertyChanged
     {
         ConnectionFailure.NoAddress => L("У сервера не указан адрес"),
         ConnectionFailure.NoCallLink => L("Для Relay нужна ссылка на звонок"),
+        ConnectionFailure.NoVkAccount => L("Для Relay нужен вход в VK"),
         ConnectionFailure.NoWireGuard => L("Добавьте конфиг WireGuard, чтобы подключиться"),
         ConnectionFailure.BadWireGuard => L("Не удалось разобрать конфиг WireGuard"),
         ConnectionFailure.InvalidRule => L("В профиле маршрутов есть некорректное правило"),
@@ -444,9 +495,9 @@ public sealed class AppModel : INotifyPropertyChanged
     public async Task ResetAllAsync()
     {
         await Connection.DisconnectAsync();
-        foreach (var name in new[] { "servers.json", "routing.json", "settings.json", "client-id" })
+        foreach (var name in new[] { "servers.json", "routing.json", "settings.json", "client-id", "vk-token.bin" })
             File.Delete(Path.Combine(Store.Directory, name));
-        foreach (var dir in new[] { "logs", "core-state" })
+        foreach (var dir in new[] { "logs", "core-state", "vk-webview" })
         {
             var path = Path.Combine(Store.Directory, dir);
             if (Directory.Exists(path)) Directory.Delete(path, recursive: true);

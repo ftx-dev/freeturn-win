@@ -87,7 +87,7 @@ public sealed class ServerDetailView : UserControl, IDisposable
         if (relay) connection.Add(VkAccountRow());
         page.Add(Ui.Card([.. connection]));
         if (relay) page.Add(Ui.Hint(L("Создайте звонок, скопируйте ссылку и не завершайте его.")));
-        if (relay) page.Add(Ui.Hint(L("Вход через VK создаёт звонок от вашего аккаунта и подставляет ссылку. Такой звонок не завершается, когда вы выходите из него в браузере.")));
+        if (relay) page.Add(Ui.Hint(L("Для relay нужен аккаунт VK. Звонок от аккаунта не завершается, когда вы выходите из него в браузере.")));
         if (relay && vkNote is not null) page.Add(Ui.Hint(vkNote, vkNoteIsError ? Ui.Orange : Ui.Green));
 
         if (relay)
@@ -186,7 +186,7 @@ public sealed class ServerDetailView : UserControl, IDisposable
 
     UIElement VkAccountRow()
     {
-        var signedIn = VkAccount.HasToken(model.Store.Directory);
+        var signedIn = VkAccount.HasAccount(model.Store.Directory);
         var buttons = new WrapPanel { Orientation = Orientation.Horizontal };
         var primary = Ui.Button(signedIn ? L("Создать звонок") : L("Войти через VK"), () => StartVk(signedIn), accent: true);
         primary.IsEnabled = !vkBusy;
@@ -199,7 +199,7 @@ public sealed class ServerDetailView : UserControl, IDisposable
         }
         var description = signedIn
             ? L("Звонок создаётся от вашего аккаунта.")
-            : L("Войдите, чтобы использовать аккаунт VK вместо анонимной сессии.");
+            : L("Для relay нужен аккаунт VK.");
         return Ui.Row(L("Аккаунт VK"), buttons, description);
     }
 
@@ -208,8 +208,13 @@ public sealed class ServerDetailView : UserControl, IDisposable
         vkGeneration++;
         vkBusy = false;
         vkNote = null;
-        VkAccount.SignOut(model.Store.Directory);
-        Render();
+        _ = Leave();
+
+        async Task Leave()
+        {
+            await model.SignOutVkAsync();
+            if (IsLoaded) Render();
+        }
     }
 
     void StartVk(bool useSavedSession)
@@ -221,21 +226,21 @@ public sealed class ServerDetailView : UserControl, IDisposable
 
         async Task Run()
         {
-            var token = useSavedSession ? VkAccount.Load(directory) : null;
-            if (token is null)
+            var cookies = useSavedSession ? VkAccount.LoadCookies(directory) : null;
+            if (cookies is null)
             {
                 var window = new VkAuthWindow(directory) { Owner = Window.GetWindow(this) ?? Application.Current.MainWindow };
                 var accepted = window.ShowDialog() == true;
                 if (generation != vkGeneration || !IsLoaded) return;
-                if (!accepted || window.Token is not { Length: > 0 } fresh)
+                if (!accepted || window.Cookies is not { Length: > 0 } fresh)
                 {
                     vkNote = L("Вход через VK отменён.");
                     vkNoteIsError = true;
                     Render();
                     return;
                 }
-                token = fresh;
-                VkAccount.Save(directory, token);
+                cookies = fresh;
+                model.AcceptVkSession(cookies, window.UserAgent);
             }
 
             vkBusy = true;
@@ -243,7 +248,7 @@ public sealed class ServerDetailView : UserControl, IDisposable
             vkNoteIsError = false;
             Render();
             VkCallOutcome outcome;
-            try { outcome = await VkAccount.CreateCallAsync(token); }
+            try { outcome = await VkAccount.CreateCallAsync(cookies); }
             catch (System.Net.Http.HttpRequestException) { outcome = VkCallOutcome.Unreachable(); }
             catch (TaskCanceledException) { outcome = VkCallOutcome.Unreachable(); }
             if (generation != vkGeneration || !IsLoaded) return;
@@ -263,7 +268,8 @@ public sealed class ServerDetailView : UserControl, IDisposable
         }
         if (outcome.SessionExpired)
         {
-            VkAccount.ClearToken(model.Store.Directory);
+            VkAccount.SignOut(model.Store.Directory);
+            model.Connection.ClearVkSession();
             vkNote = L("Сессия VK истекла. Войдите снова.");
             vkNoteIsError = true;
             Render();

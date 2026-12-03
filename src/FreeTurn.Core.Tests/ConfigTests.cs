@@ -4,13 +4,13 @@ namespace FreeTurn.Core.Tests;
 
 public class CoreConfigTests
 {
-    static JsonObject Build(Action<Server>? edit = null, string[]? dns = null, bool advanced = false)
+    static JsonObject Build(Action<Server>? edit = null, string[]? dns = null)
     {
         var s = new Server { Name = "S" };
         s.Client.ServerAddress = "1.2.3.4:56000";
         s.Client.CallLink = "L";
         edit?.Invoke(s);
-        return T.Obj(CoreConfig.Build(s, 41000, T.Hex32, dns ?? ["192.168.1.1"], advanced));
+        return T.Obj(CoreConfig.Build(s, 41000, T.Hex32, dns ?? ["192.168.1.1"]));
     }
 
     [Fact]
@@ -38,13 +38,14 @@ public class CoreConfigTests
     }
 
     [Fact]
-    public void DnsPriorityAndCaptchaFlags()
+    public void DnsPriorityAndVkSection()
     {
         Assert.Equal("""["8.8.8.8","1.1.1.1"]""", Build(s => s.Client.CustomDns = "8.8.8.8, 1.1.1.1")["dns"]!["servers"]!.ToJsonString());
         Assert.Equal("""["192.168.1.1"]""", Build()["dns"]!["servers"]!.ToJsonString());
         Assert.Equal("[]", Build(s => s.Client.UseCarrierDns = false)["dns"]!["servers"]!.ToJsonString());
-        Assert.True((bool)Build(advanced: true)["vk"]!["advancedCaptcha"]!);
-        Assert.False((bool)Build(s => s.Client.ManualCaptcha = true, advanced: true)["vk"]!["advancedCaptcha"]!);
+        Assert.Equal(["links", "platform", "streamsPerCred"], Build()["vk"]!.AsObject().Select(p => p.Key));
+        Assert.Equal("[]", Build(s => { s.Client.Provider = Provider.Direct; s.Client.CallLink = ""; })["vk"]!["links"]!.ToJsonString());
+        Assert.Equal("""["L"]""", Build()["vk"]!["links"]!.ToJsonString());
     }
 
     /// <summary>Эталоны для Go-теста helper/internal/bridge/fixture_test.go: их принимает декодер ядра.</summary>
@@ -60,7 +61,7 @@ public class CoreConfigTests
         s.Opts.ObfProfile = "rtpopus3";
         s.Opts.ObfKey = T.Hex64;
         s.Opts.ObfTimingMs = 20;
-        T.Fixture($"helper/internal/bridge/testdata/core-config-{kind}.json", CoreConfig.Build(s, 41000, T.Hex32, ["192.168.1.1"], true));
+        T.Fixture($"helper/internal/bridge/testdata/core-config-{kind}.json", CoreConfig.Build(s, 41000, T.Hex32, ["192.168.1.1"]));
     }
 }
 

@@ -5,6 +5,7 @@ public abstract record ConnectionFailure
 {
     public sealed record NoAddress : ConnectionFailure;
     public sealed record NoCallLink : ConnectionFailure;
+    public sealed record NoVkAccount : ConnectionFailure;
     public sealed record NoWireGuard : ConnectionFailure;
     public sealed record BadWireGuard : ConnectionFailure;
     public sealed record InvalidRule : ConnectionFailure;
@@ -56,6 +57,8 @@ public sealed class ConnectionController(Func<ICoreControl> makeCore, Func<IEngi
     public event Action<LogLine>? LogReceived;
     /// <summary>Капча появилась, сменилась или снята (null).</summary>
     public event Action<CaptchaRequest?>? CaptchaChanged;
+    /// <summary>Relay не может продолжаться без кук аккаунта VK. Окно входа открывает интерфейс.</summary>
+    public event Action? VkAuthRequired;
 
     ICoreControl? core;
     IEngineControl? engine;
@@ -64,13 +67,14 @@ public sealed class ConnectionController(Func<ICoreControl> makeCore, Func<IEngi
     bool handshakeConfirmed;
     NetworkSnapshot? lastNetwork;
     bool networkLost;
+    bool vkAuthRaised;
     /// <summary>Номер сессии: события прошлого ядра не должны оживлять новое подключение.</summary>
     int session;
     CancellationTokenSource? socksCancellation;
 
     bool Running => State.IsActive && State is not ConnectionState.Stopping;
 
-    public async Task ConnectAsync(Server server, RoutingProfile profile, AppSettings settings, string ownClientId)
+    public async Task ConnectAsync(Server server, RoutingProfile profile, AppSettings settings, string ownClientId, bool hasVkSession = true)
     {
         if (State.IsActive) return;
         IsSocks5 = false;
@@ -78,6 +82,13 @@ public sealed class ConnectionController(Func<ICoreControl> makeCore, Func<IEngi
           StreamLimits.Apply(client, settings.UnsafeStreamLimits);
         if (string.IsNullOrWhiteSpace(client.ServerAddress)) { Fail(new ConnectionFailure.NoAddress()); return; }
         if (client.Provider == Provider.Relay && string.IsNullOrWhiteSpace(client.CallLink)) { Fail(new ConnectionFailure.NoCallLink()); return; }
+        if (client.Provider == Provider.Relay && !hasVkSession)
+        {
+            vkAuthRaised = true;
+            VkAuthRequired?.Invoke();
+            return;
+        }
+        vkAuthRaised = false;
         if (!client.WireGuardActive) { Fail(new ConnectionFailure.NoWireGuard()); return; }
         if (!WGConfig.TryParse(client.WireGuardConfig, out var wg)) { Fail(new ConnectionFailure.BadWireGuard()); return; }
         var net = network.Current();
@@ -132,7 +143,7 @@ public sealed class ConnectionController(Func<ICoreControl> makeCore, Func<IEngi
 
         try { newCore.Launch(); }
         catch (Exception e) { await TeardownAsync(new ConnectionFailure.Core(e.Message)); return; }
-        var coreConfig = CoreConfig.Build(server, port, ownClientId, net.Dns, settings.AdvancedCaptcha);
+        var coreConfig = CoreConfig.Build(server, port, ownClientId, net.Dns);
         newCore.Send(new CoreCommand.Args(coreConfig));
         newCore.Send(new CoreCommand.Start(coreConfig, net.IfIndex));
 
@@ -197,6 +208,32 @@ public sealed class ConnectionController(Func<ICoreControl> makeCore, Func<IEngi
         await TeardownAsync(null);
     }
 
+    /// <summary>Передаёт куки уже запущенному ядру. До запуска их читает само ядро из vk_session.json.</summary>
+    public void PushVkSession(string cookies, string userAgent)
+    {
+        if (!VkSession.HasRemixSid(cookies) || core is null || !Running) return;
+        core.Send(new CoreCommand.VkSet(cookies, userAgent));
+    }
+
+    public void ClearVkSession()
+    {
+        vkAuthRaised = false;
+        if (core is not null && Running) core.Send(new CoreCommand.VkClear());
+    }
+
+    public async Task CancelVkLoginAsync()
+    {
+        var prompted = vkAuthRaised;
+        vkAuthRaised = false;
+        if (Running && !IsSocks5)
+        {
+            core?.Send(new CoreCommand.VkCancel());
+            await TeardownAsync(new ConnectionFailure.NoVkAccount());
+            return;
+        }
+        if (prompted) Fail(new ConnectionFailure.NoVkAccount());
+    }
+
     void OnNetworkChanged(NetworkSnapshot? snapshot) => NetworkChanged(snapshot);
 
     public async Task HandleCoreEventAsync(CoreEvent ev)
@@ -212,6 +249,12 @@ public sealed class ConnectionController(Func<ICoreControl> makeCore, Func<IEngi
             case CoreEvent.Log l: LogReceived?.Invoke(new LogLine(l.Date, l.Level, LogSource.Core, l.Msg)); break;
             case CoreEvent.Stats s: Stats = s.Traffic; StatsChanged?.Invoke(); break;
             case CoreEvent.Captcha c: SetCaptcha(c.Url.Length == 0 ? null : new CaptchaRequest(c.Url, c.Manual)); break;
+            case CoreEvent.VkAuth:
+                RequestVkLogin();
+                break;
+            case CoreEvent.VkStatus s:
+                if (s.Active) vkAuthRaised = false;
+                break;
             case CoreEvent.Error e:
                 if (e.Cmd == "start") await TeardownAsync(new ConnectionFailure.Core(e.Err));
                 else Log(LogLevel.Error, LogSource.Core, $"{e.Cmd}: {e.Err}");
@@ -221,6 +264,10 @@ public sealed class ConnectionController(Func<ICoreControl> makeCore, Func<IEngi
                 switch (st.Phase)
                 {
                     case CorePhase.Connecting: State = new ConnectionState.Connecting(st.Streams, st.Total); break;
+                    case CorePhase.AuthRequired:
+                        State = new ConnectionState.Connecting(st.Streams, st.Total);
+                        RequestVkLogin();
+                        break;
                     case CorePhase.Captcha: State = new ConnectionState.CaptchaWait(); break;
                     case CorePhase.Error: await TeardownAsync(new ConnectionFailure.Core(st.Err)); break;
                     // Ядро остановилось не по нашей команде.
@@ -319,6 +366,13 @@ public sealed class ConnectionController(Func<ICoreControl> makeCore, Func<IEngi
 
     void Fail(ConnectionFailure failure) => State = new ConnectionState.Failed(failure);
 
+    void RequestVkLogin()
+    {
+        if (vkAuthRaised) return;
+        vkAuthRaised = true;
+        VkAuthRequired?.Invoke();
+    }
+
     async Task CheckHandshakeDeadlineAsync(int expectedSession)
     {
         await Task.Delay(TimeSpan.FromSeconds(30));
@@ -345,6 +399,7 @@ public sealed class ConnectionController(Func<ICoreControl> makeCore, Func<IEngi
             catch (Exception e) { Log(LogLevel.Error, LogSource.App, e.Message); }
             finally { oldEngine.Close(); }
         }
+        vkAuthRaised = false;
         oldCore?.Send(new CoreCommand.Stop());
         oldCore?.Terminate();
         SetCaptcha(null);

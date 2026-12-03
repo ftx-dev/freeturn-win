@@ -20,7 +20,7 @@ try {
         New-Item -ItemType Directory -Force "build/$arch" | Out-Null
         Push-Location helper
         try {
-            go build -trimpath -ldflags '-checklinkname=0 -s -w -X github.com/samosvalishe/free-turn-proxy/mobile.version=v4.1.5' -o "../build/$arch/" ./cmd/...
+            go build -trimpath -ldflags '-checklinkname=0 -s -w -X github.com/samosvalishe/free-turn-proxy/mobile.version=v5.0.0' -o "../build/$arch/" ./cmd/...
             if ($LASTEXITCODE -ne 0) { throw 'Go helper build failed' }
         } finally { Pop-Location }
         Push-Location third_party/amnezia-box

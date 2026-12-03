@@ -5,7 +5,7 @@ namespace FreeTurn.Core;
 
 public sealed record TrafficStats(long Tx = 0, long Rx = 0, long TxRate = 0, long RxRate = 0);
 
-public enum CorePhase { Idle, Connecting, Connected, Captcha, Error }
+public enum CorePhase { Idle, Connecting, Connected, Captcha, Error, AuthRequired }
 
 /// <summary>События процесса freeturn-core (строки JSON в его stdout).</summary>
 public abstract record CoreEvent
@@ -18,6 +18,9 @@ public abstract record CoreEvent
     public sealed record Stats(TrafficStats Traffic) : CoreEvent;
     public sealed record Args(string Text) : CoreEvent;
     public sealed record Error(string Cmd, string Err) : CoreEvent;
+    /// <summary>Ядру нужны куки аккаунта VK. Сама строка Cookie в это событие не входит.</summary>
+    public sealed record VkAuth : CoreEvent;
+    public sealed record VkStatus(bool Active) : CoreEvent;
     /// <summary>Процесс ядра завершился.</summary>
     public sealed record Exited : CoreEvent;
 
@@ -38,7 +41,8 @@ public abstract record CoreEvent
                 CorePhase? phase = Str("state") switch
                 {
                     "idle" => CorePhase.Idle, "connecting" => CorePhase.Connecting, "connected" => CorePhase.Connected,
-                    "captcha" => CorePhase.Captcha, "error" => CorePhase.Error, _ => null,
+                    "captcha" => CorePhase.Captcha, "error" => CorePhase.Error, "auth_required" => CorePhase.AuthRequired,
+                    _ => null,
                 };
                 return phase is null ? null : new State(phase.Value, (int)Num("streams"), (int)Num("total"), Str("err"));
             case "log":
@@ -48,6 +52,9 @@ public abstract record CoreEvent
             case "stats": return new Stats(new TrafficStats(Num("tx"), Num("rx"), Num("txRate"), Num("rxRate")));
             case "args": return new Args(Str("args"));
             case "error": return new Error(Str("cmd"), Str("err"));
+            case "vkAuth": return new VkAuth();
+            case "vkStatus": return new VkStatus(Bool("active"));
+            case "vkCookies": return null;
             default: return null;
         }
     }
@@ -65,6 +72,9 @@ public abstract record CoreCommand
     }
     public sealed record Wake : CoreCommand;
     public sealed record Args(string Config) : CoreCommand;
+    public sealed record VkSet(string Cookies, string UserAgent) : CoreCommand;
+    public sealed record VkClear : CoreCommand;
+    public sealed record VkCancel : CoreCommand;
 
     public string Encoded() => (this switch
     {
@@ -73,6 +83,9 @@ public abstract record CoreCommand
         Reconnect r => new JsonObject { ["cmd"] = "reconnect", ["dns"] = string.Join(",", r.Dns), ["ifIndex"] = r.IfIndex },
         Wake => new JsonObject { ["cmd"] = "wake" },
         Args a => new JsonObject { ["cmd"] = "args", ["config"] = a.Config },
+        VkSet s => new JsonObject { ["cmd"] = "vkSet", ["cookies"] = s.Cookies, ["ua"] = s.UserAgent },
+        VkClear => new JsonObject { ["cmd"] = "vkClear" },
+        VkCancel => new JsonObject { ["cmd"] = "vkCancel" },
         _ => throw new InvalidOperationException(),
     }).ToJsonString();
 }

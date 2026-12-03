@@ -1,7 +1,9 @@
 using System;
-using System.Text.Json;
+using System.Collections.Generic;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Threading;
 using FreeTurn.Core;
 using FreeTurnX.Services;
 using Microsoft.Web.WebView2.Core;
@@ -10,25 +12,18 @@ using static FreeTurnX.Strings;
 
 namespace FreeTurnX.Views;
 
-/// <summary>Окно входа VK. Токен забирается из редиректа и сразу забывается окном после закрытия:
-/// вызывающий код сохраняет его сам. Адрес с токеном никуда не пишется.</summary>
+/// <summary>Окно входа VK. Как только в куках появляется remixsid, окно закрывается.
+/// Строка Cookie остаётся только у вызывающего кода и в vk_session.json.</summary>
 public sealed class VkAuthWindow : Window
 {
-    const string WatchScript = """
-        (function() {
-          if (window.__ftVkWatch) return;
-          window.__ftVkWatch = true;
-          function push() { try { chrome.webview.postMessage(location.href); } catch (e) {} }
-          window.addEventListener('hashchange', push);
-          setInterval(push, 400);
-        })();
-        """;
+    static readonly string[] CookieUrls = ["https://vk.ru/", "https://login.vk.ru/", "https://vk.com/", "https://login.vk.com/", "https://id.vk.ru/"];
 
     readonly TextBlock hint;
+    readonly DispatcherTimer timer;
     bool done;
-    bool retriedSilent;
 
-    public string? Token { get; private set; }
+    public string? Cookies { get; private set; }
+    public string UserAgent { get; private set; } = VkSession.DesktopUserAgent;
 
     public VkAuthWindow(string dataDirectory)
     {
@@ -45,7 +40,7 @@ public sealed class VkAuthWindow : Window
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         hint = new TextBlock
         {
-            Text = L("Подтвердите вход в аккаунт VK. Ссылка на звонок подставится сама."),
+            Text = L("Войдите в аккаунт VK. Подойдёт отдельный аккаунт, не основной."),
             Margin = new Thickness(14, 10, 14, 10),
             Opacity = 0.7,
             TextWrapping = TextWrapping.Wrap,
@@ -64,6 +59,7 @@ public sealed class VkAuthWindow : Window
         grid.Children.Add(cancel);
         Content = grid;
 
+        timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1.2) };
         web.CoreWebView2InitializationCompleted += async (_, e) =>
         {
             if (!e.IsSuccess)
@@ -76,25 +72,24 @@ public sealed class VkAuthWindow : Window
             core.Settings.AreDevToolsEnabled = false;
             core.Settings.IsStatusBarEnabled = false;
             core.Settings.AreDefaultContextMenusEnabled = false;
-            core.NavigationStarting += (_, n) => Consider(n.Uri, core);
-            core.NavigationCompleted += async (_, _) =>
-            {
-                if (done) return;
-                try { Consider(Unquote(await core.ExecuteScriptAsync("window.location.href")), core); }
-                catch (InvalidOperationException) { }
-            };
-            core.WebMessageReceived += (_, m) => Consider(m.TryGetWebMessageAsString(), core);
+            core.Settings.UserAgent = VkSession.DesktopUserAgent;
+            timer.Tick += (_, _) => { _ = Harvest(core); };
+            core.NavigationCompleted += (_, _) => { _ = Harvest(core); };
+            timer.Start();
             try
             {
-                await core.AddScriptToExecuteOnDocumentCreatedAsync(WatchScript);
-                if (!done) core.Navigate(VkAuth.AuthorizeUrl);
+                if (!done) core.Navigate("https://vk.ru/");
             }
             catch (InvalidOperationException)
             {
                 hint.Text = L("Не удалось открыть окно входа VK.");
             }
         };
-        Closed += (_, _) => web.Dispose();
+        Closed += (_, _) =>
+        {
+            timer.Stop();
+            web.Dispose();
+        };
         Loaded += async (_, _) =>
         {
             try { await web.EnsureCoreWebView2Async(); }
@@ -105,35 +100,31 @@ public sealed class VkAuthWindow : Window
         };
     }
 
-    void Consider(string? url, CoreWebView2 core)
+    async Task Harvest(CoreWebView2 core)
     {
-        if (done || string.IsNullOrEmpty(url)) return;
-        var token = VkAuth.AccessTokenFromUrl(url);
-        if (token is not null)
+        if (done) return;
+        var found = new List<(string Name, string Value, string Domain)>();
+        foreach (var url in CookieUrls)
         {
-            done = true;
-            Token = token;
-            Dispatcher.BeginInvoke(() =>
+            IReadOnlyList<CoreWebView2Cookie> cookies;
+            try { cookies = await core.CookieManager.GetCookiesAsync(url); }
+            catch (InvalidOperationException) { return; }
+            foreach (var cookie in cookies)
             {
-                try { DialogResult = true; }
-                catch (InvalidOperationException) { }
-            });
-            return;
+                if (string.IsNullOrEmpty(cookie.Name) || string.IsNullOrEmpty(cookie.Value)) continue;
+                found.Add((cookie.Name, cookie.Value, cookie.Domain));
+            }
         }
-        if (!retriedSilent && VkAuth.IsSilentTokenUrl(url))
+        var header = VkSession.CookieHeader(found);
+        if (header is null) return;
+        done = true;
+        timer.Stop();
+        Cookies = header;
+        UserAgent = VkSession.DesktopUserAgent;
+        _ = Dispatcher.BeginInvoke(() =>
         {
-            retriedSilent = true;
-            try { core.Navigate(VkAuth.AuthorizeUrl); } catch (InvalidOperationException) { }
-        }
-    }
-
-    static string Unquote(string value)
-    {
-        if (value.Length >= 2 && value[0] == '"')
-        {
-            try { return JsonSerializer.Deserialize<string>(value) ?? ""; }
-            catch (JsonException) { return ""; }
-        }
-        return value;
+            try { DialogResult = true; }
+            catch (InvalidOperationException) { }
+        });
     }
 }

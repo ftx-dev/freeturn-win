@@ -10,7 +10,7 @@ public static class CoreConfig
     public const int TunnelMtu = 1280;
     const int DefaultThreads = 12;
 
-    public static string Build(Server server, int listenPort, string ownClientId, IReadOnlyList<string> systemDns, bool advancedCaptcha)
+    public static string Build(Server server, int listenPort, string ownClientId, IReadOnlyList<string> systemDns)
     {
         var c = server.Client;
         var o = server.Opts;
@@ -45,12 +45,10 @@ public static class CoreConfig
                 ["port"] = "",
                 ["transport"] = c.UseUdp ? "udp" : "tcp",
             },
+            // Ядро 5.0.0 принимает только эти ключи. Сессия VK живёт в vk_session.json, не здесь.
             ["vk"] = new JsonObject
             {
-                ["advancedCaptcha"] = advancedCaptcha && !c.ManualCaptcha,
-                ["autoCaptcha"] = true,
-                ["links"] = Array([c.CallLink]),
-                ["manualCaptcha"] = c.ManualCaptcha,
+                ["links"] = Array(direct || string.IsNullOrWhiteSpace(c.CallLink) ? [] : [c.CallLink]),
                 ["platform"] = "desktop",
                 ["streamsPerCred"] = c.StreamsPerCred > 0 ? c.StreamsPerCred : DefaultThreads,
             },

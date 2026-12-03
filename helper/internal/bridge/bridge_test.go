@@ -144,6 +144,25 @@ func TestEOFExits(t *testing.T) {
 	}
 }
 
+func TestVkSessionRoundTrip(t *testing.T) {
+	h := start(t)
+	h.send(map[string]any{"cmd": "vkSet", "cookies": "remixsid=fixture", "ua": "TestUA"})
+	st := h.wait("vk status", func(m map[string]any) bool { return m["ev"] == "vkStatus" })
+	if st["active"] != true {
+		t.Fatalf("active = %v", st["active"])
+	}
+	if _, ok := st["cookies"]; ok {
+		t.Fatal("vkStatus must not carry cookies")
+	}
+	h.send(map[string]any{"cmd": "vkClear"})
+	h.wait("cleared", func(m map[string]any) bool { return m["ev"] == "vkStatus" && m["active"] == false })
+	h.send(map[string]any{"cmd": "vkSet", "cookies": "nope"})
+	bad := h.wait("vkSet error", ev("error"))
+	if bad["cmd"] != "vkSet" || bad["err"] == "" {
+		t.Fatalf("error event cmd = %v", bad["cmd"])
+	}
+}
+
 func TestArgs(t *testing.T) {
 	h := start(t)
 	h.send(map[string]any{"cmd": "args", "config": directConfig(t)})

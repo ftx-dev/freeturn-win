@@ -8,6 +8,7 @@ public class LogTests
         Assert.Equal("dial x.x.x.x:• ok", Redactor.Redact("dial 1.2.3.4:56000 ok", []));
         Assert.Equal("via x:x done", Redactor.Redact("via 2001:db8::1 done", []));
         Assert.Equal("-links ••• -n 12", Redactor.Redact("-links https://vk.ru/call/join/AbC-123_x -n 12", []));
+        Assert.Equal("cookie remixsid=••• ok", Redactor.HideCookies("cookie remixsid=secret ok"));
         Assert.Equal("-obf-key ••• -client-id •••", Redactor.Redact($"-obf-key {T.Hex64} -client-id {T.Hex32}", []));
         Assert.Equal("k=••• ok", Redactor.Redact("k=cHJpdmF0ZQ== ok", ["cHJpdmF0ZQ==", ""]));
         Assert.Equal("-peer 1.2.3.4:56000 -links •••", Redactor.Redact("-peer 1.2.3.4:56000 -links https://vk.ru/call/join/x", [], maskAddresses: false));

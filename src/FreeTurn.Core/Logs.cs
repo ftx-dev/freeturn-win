@@ -21,10 +21,13 @@ public static class Redactor
     static readonly Regex Ipv6 = new(@"\b[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4})*::(?:[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4})*)?|\b[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){7}\b", RegexOptions.Compiled);
     static readonly Regex Ipv4Port = new(@"\b(?:\d{1,3}\.){3}\d{1,3}:\d{1,5}\b", RegexOptions.Compiled);
     static readonly Regex Ipv4 = new(@"\b(?:\d{1,3}\.){3}\d{1,3}\b", RegexOptions.Compiled);
+    static readonly Regex VkCookie = new(@"(?i)(remixsid|remixnsid)\s*=\s*[^;\s""]+", RegexOptions.Compiled);
+
+    public static string HideCookies(string text) => VkCookie.Replace(text, "$1=•••");
 
     public static string Redact(string text, IEnumerable<string> secrets, bool maskAddresses = true)
     {
-        var output = text;
+        var output = HideCookies(text);
         // Короткие «секреты» (пустые поля) заменили бы полстроки.
         foreach (var secret in secrets.Where(s => s.Length >= 4)) output = output.Replace(secret, "•••");
         output = CallLink.Replace(output, "•••");
