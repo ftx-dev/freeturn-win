@@ -149,7 +149,7 @@ public sealed class ServersView : UserControl, IDisposable
         (detail.Content as IDisposable)?.Dispose();
         var server = model.Servers.List.FirstOrDefault(s => s.Id == selectedId);
         detail.Content = server is null
-            ? new TextBlock { Text = model.Servers.List.Count == 0 ? L("Вставьте ссылку freeturn:// или добавьте сервер вручную") : L("Выберите сервер"), Opacity = 0.6, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(24) }
+            ? new TextBlock { Text = model.Servers.List.Count == 0 ? L("Вставьте ссылку freeturn:// или freeturnx:// или добавьте сервер вручную") : L("Выберите сервер"), Opacity = 0.6, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(24) }
             : new ServerDetailView(model, server.Id);
     }
 
@@ -157,7 +157,7 @@ public sealed class ServersView : UserControl, IDisposable
     {
         if (Clipboard.ContainsText() && FreeturnLink.LooksLikeLink(Clipboard.GetText())) { model.OfferImport(Clipboard.GetText()); return; }
         if (QrImport.FromClipboardImage() is { } link) { model.OfferImport(link); return; }
-        AppModel.ShowImportError(L("В буфере обмена нет ссылки freeturn:// или картинки с QR-кодом."));
+        AppModel.ShowImportError(L("В буфере обмена нет ссылки freeturn://, freeturnx:// или картинки с QR-кодом."));
     }
 
     void QrFromFile()
@@ -170,7 +170,7 @@ public sealed class ServersView : UserControl, IDisposable
 
     void Offer(string? link)
     {
-        if (link is null) AppModel.ShowImportError(L("На картинке нет QR-кода со ссылкой freeturn://."));
+        if (link is null) AppModel.ShowImportError(L("На картинке нет QR-кода со ссылкой freeturn:// или freeturnx://."));
         else model.OfferImport(link);
     }
 

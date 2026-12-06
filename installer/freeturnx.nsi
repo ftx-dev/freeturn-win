@@ -134,6 +134,10 @@ Section "FreeTurnX" Main
   WriteRegStr HKCR "freeturn" "URL Protocol" ""
   WriteRegStr HKCR "freeturn\DefaultIcon" "" '"$INSTDIR\FreeTurnX.exe",0'
   WriteRegStr HKCR "freeturn\shell\open\command" "" '"$INSTDIR\FreeTurnX.exe" "%1"'
+  WriteRegStr HKCR "freeturnx" "" "URL:FreeTurnX link"
+  WriteRegStr HKCR "freeturnx" "URL Protocol" ""
+  WriteRegStr HKCR "freeturnx\DefaultIcon" "" '"$INSTDIR\FreeTurnX.exe",0'
+  WriteRegStr HKCR "freeturnx\shell\open\command" "" '"$INSTDIR\FreeTurnX.exe" "%1"'
 
   Delete "$SMPROGRAMS\FreeTurnX.lnk"
   SetShellVarContext current
@@ -195,6 +199,7 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\FreeTurnX.lnk"
   SetShellVarContext all
   DeleteRegKey HKCR "freeturn"
+  DeleteRegKey HKCR "freeturnx"
   DeleteRegKey HKLM "${UNINST_KEY}"
   ; Автозапуск, если включали в настройках.
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "FreeTurnX"

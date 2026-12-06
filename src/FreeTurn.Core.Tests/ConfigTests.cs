@@ -22,7 +22,7 @@ public class CoreConfigTests
         Assert.Equal("desktop", (string?)o["vk"]!["platform"]);
         Assert.False((bool)o["routes"]!);
         // Декодер ядра строгий: лишний ключ - отказ, kcp вне tcp-режима - отказ.
-        Assert.Equal(["clientId", "dns", "log", "obf", "peer", "provider", "proxy", "routes", "subUrl", "tunnel", "turn", "vk"], o.Select(p => p.Key).Order());
+        Assert.Equal(["clientId", "dns", "log", "obf", "peer", "provider", "providerOrigin", "proxy", "routes", "subUrl", "tunnel", "turn", "vk"], o.Select(p => p.Key).Order());
     }
 
     [Fact]
@@ -46,6 +46,18 @@ public class CoreConfigTests
         Assert.Equal(["links", "platform", "streamsPerCred"], Build()["vk"]!.AsObject().Select(p => p.Key));
         Assert.Equal("[]", Build(s => { s.Client.Provider = Provider.Direct; s.Client.CallLink = ""; })["vk"]!["links"]!.ToJsonString());
         Assert.Equal("""["L"]""", Build()["vk"]!["links"]!.ToJsonString());
+        Assert.False(Build(s => s.Client.Provider = Provider.Direct).ContainsKey("providerOrigin"));
+        Assert.Equal("vk.ru", (string?)Build()["providerOrigin"]);
+        var telemost = Build(s =>
+        {
+            s.Client.ProviderOrigin = ProviderOrigin.Telemost;
+            s.Client.TelemostPerf = TelemostPerf.Eco;
+            s.Client.TelemostCallLinks = ["https://telemost.yandex.ru/j/a", "https://telemost.yandex.ru/j/b"];
+        });
+        Assert.Equal("telemost.yandex.ru", (string?)telemost["providerOrigin"]);
+        Assert.Equal("""["https://telemost.yandex.ru/j/a"]""", telemost["vk"]!["links"]!.ToJsonString());
+        Assert.Equal("eco", (string?)telemost["vk"]!["telemostPerf"]);
+        Assert.False(Build()["vk"]!.AsObject().ContainsKey("telemostPerf"));
     }
 
     /// <summary>Эталоны для Go-теста helper/internal/bridge/fixture_test.go: их принимает декодер ядра.</summary>

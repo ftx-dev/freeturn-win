@@ -90,4 +90,28 @@ public class LinkTests
         Assert.Equal(("rtpopus3", 60), (s.Opts.ObfProfile, s.Opts.ObfTimingMs));
         Assert.Equal("1.2.3.4", ImportPlanner.MakeServer(ImportPlanner.Draft(L(), []), " ", "").Name);
     }
+
+    [Fact]
+    public void FreeturnxSplitsByDomain()
+    {
+        var payload = T.B64Link("""{"v":1,"provider":"vk","peer":"1.2.3.4:56000","vk":"https://vk.ru/call/join/a","links":["https://vk.ru/call/join/a","https://ok.ru/joincall/b","https://notvk.ru/x"]}""");
+        var link = FreeturnLink.Parse("freeturnx://" + payload["freeturn://".Length..]);
+        Assert.Equal(["https://vk.ru/call/join/a", "https://ok.ru/joincall/b"], link.AllCallLinks());
+        var server = ImportPlanner.MakeServer(ImportPlanner.Draft(link, []), "", link.CallLink);
+        Assert.Equal(Provider.Relay, server.Client.Provider);
+        Assert.Equal(ProviderOrigin.Vk, server.Client.ProviderOrigin);
+        Assert.Contains("https://vk.ru/call/join/a", server.Client.CallLinks);
+        Assert.Contains("https://ok.ru/joincall/b", server.Client.OkCallLinks);
+        Assert.Empty(server.Client.TelemostCallLinks);
+    }
+
+    [Fact]
+    public void LookalikeHostIsForeign()
+    {
+        Assert.True(ProviderOrigin.IsForeign("https://notvk.ru/call"));
+        Assert.True(ProviderOrigin.IsForeign("https://vk.ru.evil.com/call"));
+        Assert.Equal(ProviderOrigin.Telemost, ProviderOrigin.From("https://telemost.yandex.com/j/a"));
+        Assert.Equal(ProviderOrigin.Workspace, ProviderOrigin.From("https://calls.myteam.mail.ru/call/x"));
+        Assert.Null(ProviderOrigin.From("bare-code"));
+    }
 }

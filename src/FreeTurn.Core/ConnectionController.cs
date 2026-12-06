@@ -6,6 +6,7 @@ public abstract record ConnectionFailure
     public sealed record NoAddress : ConnectionFailure;
     public sealed record NoCallLink : ConnectionFailure;
     public sealed record NoVkAccount : ConnectionFailure;
+    public sealed record NoOkAccount : ConnectionFailure;
     public sealed record NoWireGuard : ConnectionFailure;
     public sealed record BadWireGuard : ConnectionFailure;
     public sealed record InvalidRule : ConnectionFailure;
@@ -59,6 +60,7 @@ public sealed class ConnectionController(Func<ICoreControl> makeCore, Func<IEngi
     public event Action<CaptchaRequest?>? CaptchaChanged;
     /// <summary>Relay не может продолжаться без кук аккаунта VK. Окно входа открывает интерфейс.</summary>
     public event Action? VkAuthRequired;
+    public event Action? OkAuthRequired;
 
     ICoreControl? core;
     IEngineControl? engine;
@@ -68,24 +70,31 @@ public sealed class ConnectionController(Func<ICoreControl> makeCore, Func<IEngi
     NetworkSnapshot? lastNetwork;
     bool networkLost;
     bool vkAuthRaised;
+    bool okAuthRaised;
     /// <summary>Номер сессии: события прошлого ядра не должны оживлять новое подключение.</summary>
     int session;
     CancellationTokenSource? socksCancellation;
 
     bool Running => State.IsActive && State is not ConnectionState.Stopping;
 
-    public async Task ConnectAsync(Server server, RoutingProfile profile, AppSettings settings, string ownClientId, bool hasVkSession = true)
+    public async Task ConnectAsync(Server server, RoutingProfile profile, AppSettings settings, string ownClientId, bool hasVkSession = true, bool hasOkSession = true)
     {
         if (State.IsActive) return;
         IsSocks5 = false;
         var client = server.Client;
           StreamLimits.Apply(client, settings.UnsafeStreamLimits);
         if (string.IsNullOrWhiteSpace(client.ServerAddress)) { Fail(new ConnectionFailure.NoAddress()); return; }
-        if (client.Provider == Provider.Relay && string.IsNullOrWhiteSpace(client.CallLink)) { Fail(new ConnectionFailure.NoCallLink()); return; }
-        if (client.Provider == Provider.Relay && !hasVkSession)
+        if (client.IsRelay && client.SavedCallLinks().Count == 0) { Fail(new ConnectionFailure.NoCallLink()); return; }
+        if (client.RequiredAccount == ProviderOrigin.Vk && !hasVkSession)
         {
             vkAuthRaised = true;
             VkAuthRequired?.Invoke();
+            return;
+        }
+        if (client.RequiredAccount == ProviderOrigin.Ok && !hasOkSession)
+        {
+            okAuthRaised = true;
+            OkAuthRequired?.Invoke();
             return;
         }
         vkAuthRaised = false;
@@ -221,6 +230,26 @@ public sealed class ConnectionController(Func<ICoreControl> makeCore, Func<IEngi
         if (core is not null && Running) core.Send(new CoreCommand.VkClear());
     }
 
+    /// <summary>Передаёт куки уже запущенному ядру. До запуска их читает само ядро из ok_session.json.</summary>
+    public void PushOkSession(string cookies, string userAgent)
+    {
+        if (string.IsNullOrWhiteSpace(cookies) || core is null || !Running) return;
+        core.Send(new CoreCommand.OkSet(cookies, userAgent));
+    }
+
+    public void ClearOkSession()
+    {
+        okAuthRaised = false;
+        if (core is not null && Running) core.Send(new CoreCommand.OkClear());
+    }
+
+    public void CancelOkLogin()
+    {
+        var prompted = okAuthRaised;
+        okAuthRaised = false;
+        if (prompted && !Running) Fail(new ConnectionFailure.NoOkAccount());
+    }
+
     public async Task CancelVkLoginAsync()
     {
         var prompted = vkAuthRaised;
@@ -254,6 +283,9 @@ public sealed class ConnectionController(Func<ICoreControl> makeCore, Func<IEngi
                 break;
             case CoreEvent.VkStatus s:
                 if (s.Active) vkAuthRaised = false;
+                break;
+            case CoreEvent.OkStatus s:
+                if (s.Active) okAuthRaised = false;
                 break;
             case CoreEvent.Error e:
                 if (e.Cmd == "start") await TeardownAsync(new ConnectionFailure.Core(e.Err));

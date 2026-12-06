@@ -39,6 +39,8 @@ type event struct {
 	Cmd     string `json:"cmd,omitempty"`
 	Active  *bool  `json:"active,omitempty"`
 	Cookies string `json:"cookies,omitempty"`
+	URL     string `json:"url,omitempty"`
+	Manual  bool   `json:"manual,omitempty"`
 }
 
 // emitter сериализует вывод: события приходят из горутин ядра.
@@ -72,6 +74,10 @@ func (s sink) OnState(state string, streams, total int, errMsg string) {
 
 func (s sink) OnLog(level, msg string, unixMillis int64) {
 	s.e.send(event{Ev: "log", Level: level, Msg: msg, Ts: unixMillis})
+}
+
+func (s sink) OnCaptcha(url string, manual bool) {
+	s.e.send(event{Ev: "captcha", URL: url, Manual: manual})
 }
 
 func (s sink) OnVKAuthRequired() {
@@ -168,6 +174,20 @@ func handle(e *emitter, c command) {
 		e.send(event{Ev: "vkStatus", Active: &active})
 	case "vkCancel":
 		mobile.CancelVKAuth()
+	case "okSet":
+		if err := mobile.SetOKSession(c.Cookies, c.UA); err != nil {
+			e.send(event{Ev: "error", Cmd: "okSet", Err: err.Error()})
+			return
+		}
+		active := true
+		e.send(event{Ev: "okStatus", Active: &active})
+	case "okClear":
+		if err := mobile.ClearOKSession(); err != nil {
+			e.send(event{Ev: "error", Cmd: "okClear", Err: err.Error()})
+			return
+		}
+		active := false
+		e.send(event{Ev: "okStatus", Active: &active})
 	default:
 		e.send(event{Ev: "error", Cmd: c.Cmd, Err: "unknown command"})
 	}

@@ -198,7 +198,7 @@ public sealed class SettingsView : UserControl, IDisposable
             Ui.Row(L("Показывать отладочную информацию"), Ui.Switch(model.Settings.DebugScreen, v => Set(x => x.DebugScreen = v))),
         };
         if (!model.Settings.DebugScreen) return [.. rows];
-        rows.Add(Ui.Row(L("Ядро"), new TextBlock { Text = model.Connection.CoreVersion.Length == 0 ? "v5.0.0" : model.Connection.CoreVersion }));
+        rows.Add(Ui.Row(L("Ядро"), new TextBlock { Text = model.Connection.CoreVersion.Length == 0 ? "3.12-5.1.0" : model.Connection.CoreVersion }));
         rows.Add(Ui.Row(L("Движок"), new TextBlock { Text = "Amnezia Box v1.260910.0" }));
         rows.Add(Ui.Row(L("Каталог данных"), new TextBox { Text = model.Store.Directory, IsReadOnly = true, MinWidth = 320 }));
         if (model.Connection.LaunchArgs.Length > 0)

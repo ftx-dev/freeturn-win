@@ -32,6 +32,15 @@ public sealed record ClientConfig
 {
     public string ServerAddress { get; set; } = "";
     public string CallLink { get; set; } = "";
+    public List<string> CallLinks { get; set; } = [];
+    public List<string> OkCallLinks { get; set; } = [];
+    public List<string> TelemostCallLinks { get; set; } = [];
+    public List<string> WorkspaceCallLinks { get; set; } = [];
+    /// <summary>Сервис реле. У прямого режима не уходит в ядро.</summary>
+    public string ProviderOrigin { get; set; } = Core.ProviderOrigin.Vk;
+    public string LinkMode { get; set; } = VkLinkMode.Single;
+    public int ParallelLinkLimit { get; set; } = 1;
+    public string TelemostPerf { get; set; } = Core.TelemostPerf.Balanced;
     public string Provider { get; set; } = Core.Provider.Relay;
     public int Threads { get; set; } = 12;
     public int StreamsPerCred { get; set; } = 12;
@@ -56,9 +65,102 @@ public sealed record ClientConfig
     internal void Normalize()
     {
         ServerAddress ??= ""; CallLink ??= ""; CustomDns ??= ""; MagicTurn ??= ""; WireGuardConfig ??= ""; ClientId ??= "";
-        if (!Core.Provider.Values.Contains(Provider)) Provider = Core.Provider.Relay;
+        CallLinks ??= []; OkCallLinks ??= []; TelemostCallLinks ??= []; WorkspaceCallLinks ??= [];
+        var wire = Core.ProviderOrigin.FromWire(Provider);
+        if (Provider != Core.Provider.Direct)
+        {
+            Provider = Core.Provider.Relay;
+            if (wire is not null) ProviderOrigin = wire;
+        }
+        ProviderOrigin = Core.ProviderOrigin.Normalize(ProviderOrigin);
+        LinkMode = VkLinkMode.Normalize(LinkMode);
+        TelemostPerf = Core.TelemostPerf.Normalize(TelemostPerf);
+        ParallelLinkLimit = Math.Max(ParallelLinkLimit, 1);
         if (DnsMode is not ("auto" or "plain" or "doh")) DnsMode = "auto";
         if (TunnelTransport != Core.TunnelTransport.WireGuard) TunnelTransport = Core.TunnelTransport.None;
+    }
+
+    public bool IsRelay => Provider != Core.Provider.Direct;
+
+    public string? RequiredAccount =>
+        IsRelay && Core.ProviderOrigin.NeedsAccount(ProviderOrigin) ? ProviderOrigin : null;
+
+    public IReadOnlyList<string> CallLinksFor(string origin)
+    {
+        IEnumerable<string> raw = Core.ProviderOrigin.Normalize(origin) switch
+        {
+            Core.ProviderOrigin.Ok => OkCallLinks,
+            Core.ProviderOrigin.Telemost => TelemostCallLinks,
+            Core.ProviderOrigin.Workspace => WorkspaceCallLinks,
+            _ => CallLinks.Count == 0 ? [CallLink] : CallLinks,
+        };
+        return raw.Select(s => (s ?? "").Trim()).Where(s => s.Length > 0).ToArray();
+    }
+
+    public IReadOnlyList<string> SavedCallLinks() => CallLinksFor(ProviderOrigin);
+
+    public List<string> EditorLinks()
+    {
+        var origin = Core.ProviderOrigin.Normalize(ProviderOrigin);
+        var raw = origin switch
+        {
+            Core.ProviderOrigin.Ok => OkCallLinks,
+            Core.ProviderOrigin.Telemost => TelemostCallLinks.Take(1).ToList(),
+            Core.ProviderOrigin.Workspace => WorkspaceCallLinks,
+            _ => CallLinks.Count == 0 ? [CallLink] : CallLinks,
+        };
+        return raw.Count == 0 ? [""] : [.. raw];
+    }
+
+    public void SetCallLinks(IReadOnlyList<string> links, string origin)
+    {
+        var stored = links.ToList();
+        switch (Core.ProviderOrigin.Normalize(origin))
+        {
+            case Core.ProviderOrigin.Ok: OkCallLinks = stored; break;
+            case Core.ProviderOrigin.Telemost: TelemostCallLinks = stored.Where(s => !string.IsNullOrWhiteSpace(s)).Take(1).ToList(); break;
+            case Core.ProviderOrigin.Workspace: WorkspaceCallLinks = stored; break;
+            default:
+                CallLinks = stored;
+                CallLink = stored.FirstOrDefault(s => !string.IsNullOrWhiteSpace(s))?.Trim() ?? "";
+                break;
+        }
+        ParallelLinkLimit = Math.Min(ParallelLinkLimit, Math.Max(stored.Count, 1));
+    }
+
+    public void PlaceCallLinksByDomain(IReadOnlyList<string> links, string fallback, bool replacing = true)
+    {
+        fallback = Core.ProviderOrigin.Normalize(fallback);
+        var groups = new Dictionary<string, List<string>>();
+        var order = new List<string>();
+        foreach (var link in links)
+        {
+            if (Core.ProviderOrigin.IsForeign(link)) continue;
+            var origin = Core.ProviderOrigin.From(link) ?? fallback;
+            if (!groups.ContainsKey(origin)) { groups[origin] = []; order.Add(origin); }
+            groups[origin].Add(link);
+        }
+        foreach (var origin in order)
+        {
+            var mine = groups[origin];
+            var kept = origin == fallback && replacing ? [] : CallLinksFor(origin).ToList();
+            SetCallLinks(origin == Core.ProviderOrigin.Telemost ? mine : [.. kept, .. mine.Where(l => !kept.Contains(l))], origin);
+        }
+        if (replacing && !groups.ContainsKey(fallback)) SetCallLinks([], fallback);
+        ProviderOrigin = CallLinksFor(fallback).Count > 0 ? fallback : order.FirstOrDefault() ?? fallback;
+    }
+
+    public string[] LinksSentToCore(int fallbackIndex = 0)
+    {
+        var links = SavedCallLinks();
+        if (links.Count == 0) return [""];
+        if (!Core.ProviderOrigin.AllowsManyLinks(ProviderOrigin)) return [links[0]];
+        return VkLinkMode.Normalize(LinkMode) switch
+        {
+            VkLinkMode.Parallel => [.. links.Take(Math.Min(Math.Max(ParallelLinkLimit, 1), links.Count))],
+            VkLinkMode.Fallback => [links[Math.Clamp(fallbackIndex, 0, links.Count - 1)]],
+            _ => [links[0]],
+        };
     }
 }
 
@@ -99,7 +201,17 @@ public sealed record Server
     }
 
     /// <summary>Глубокая копия: записи изменяемые, а правка в форме не должна задевать сохранённый список.</summary>
-    public Server Copy() => this with { Client = Client with { }, Opts = Opts with { } };
+    public Server Copy() => this with
+    {
+        Client = Client with
+        {
+            CallLinks = [.. Client.CallLinks ?? []],
+            OkCallLinks = [.. Client.OkCallLinks ?? []],
+            TelemostCallLinks = [.. Client.TelemostCallLinks ?? []],
+            WorkspaceCallLinks = [.. Client.WorkspaceCallLinks ?? []],
+        },
+        Opts = Opts with { },
+    };
 }
 
 public sealed class ServersFile

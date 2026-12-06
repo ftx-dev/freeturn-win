@@ -83,11 +83,29 @@ public sealed class ServerDetailView : UserControl, IDisposable
             Ui.Row(L("Способ"), Ui.Choice(c.Provider, [(Provider.Relay, L("Через релей")), (Provider.Direct, L("Напрямую"))],
                 v => Save(s => s.Client.Provider = v, rerender: true))),
         };
-        if (relay) connection.Add(Ui.Row(L("Ссылка на звонок"), Secret(c.CallLink, v => Save(s => s.Client.CallLink = v.Trim()))));
-        if (relay) connection.Add(VkAccountRow());
+        var origin = ProviderOrigin.Normalize(c.ProviderOrigin);
+        if (relay)
+        {
+            connection.Add(Ui.Row(L("Сервис"), Ui.Choice(origin, [
+                (ProviderOrigin.Vk, "VK"),
+                (ProviderOrigin.Ok, "OK"),
+                (ProviderOrigin.Telemost, L("Яндекс")),
+                (ProviderOrigin.Workspace, "WorkSpace"),
+            ], v => Save(s => s.Client.ProviderOrigin = v, rerender: true))));
+            connection.Add(LinkEditor(origin));
+            if (origin == ProviderOrigin.Vk) connection.Add(VkAccountRow());
+            if (origin == ProviderOrigin.Ok) connection.Add(OkAccountRow());
+        }
         page.Add(Ui.Card([.. connection]));
-        if (relay) page.Add(Ui.Hint(L("Создайте звонок, скопируйте ссылку и не завершайте его.")));
-        if (relay) page.Add(Ui.Hint(L("Для relay нужен аккаунт VK. Звонок от аккаунта не завершается, когда вы выходите из него в браузере.")));
+        if (relay && origin == ProviderOrigin.Vk)
+        {
+            page.Add(Ui.Hint(L("Создайте звонок, скопируйте ссылку и не завершайте его.")));
+            page.Add(Ui.Hint(L("Для relay нужен аккаунт VK. Звонок от аккаунта не завершается, когда вы выходите из него в браузере.")));
+        }
+        if (relay && origin == ProviderOrigin.Ok)
+            page.Add(Ui.Hint(L("Для OK нужен аккаунт. Ссылки ok.ru работают только после входа.")));
+        if (relay && origin == ProviderOrigin.Telemost)
+            page.Add(Ui.Hint(L("На сервере должно быть ядро FreeTurnX. Ссылка на звонок на клиенте и на сервере должна совпадать.")));
         if (relay && vkNote is not null) page.Add(Ui.Hint(vkNote, vkNoteIsError ? Ui.Orange : Ui.Green));
 
         if (relay)
@@ -263,7 +281,7 @@ public sealed class ServerDetailView : UserControl, IDisposable
         {
             vkNote = L("Ссылка подставлена из аккаунта VK.");
             vkNoteIsError = false;
-            Save(s => s.Client.CallLink = link.Trim(), rerender: true, evenIfLocked: true);
+            Save(s => s.Client.SetCallLinks([link.Trim()], ProviderOrigin.Vk), rerender: true, evenIfLocked: true);
             return;
         }
         if (outcome.SessionExpired)
@@ -375,6 +393,47 @@ public sealed class ServerDetailView : UserControl, IDisposable
         panel.Children.Add(text);
         panel.Children.Add(plus);
         return panel;
+    }
+
+    UIElement LinkEditor(string origin)
+    {
+        var panel = new StackPanel();
+        var current = string.Join("\n", server.Client.EditorLinks().Where(s => s.Length > 0));
+        if (origin == ProviderOrigin.Telemost)
+        {
+            panel.Children.Add(Ui.Row(L("Ссылка на звонок"), Secret(current, v => Save(s => s.Client.SetCallLinks(CallLinkSplit.Split(v), origin)))));
+            panel.Children.Add(Ui.Row(L("Скорость"), Ui.Choice(TelemostPerf.Normalize(server.Client.TelemostPerf), [
+                (TelemostPerf.Eco, L("Экономия")),
+                (TelemostPerf.Balanced, L("Баланс")),
+                (TelemostPerf.Fast, L("Скорость")),
+            ], v => Save(s => s.Client.TelemostPerf = v))));
+            return panel;
+        }
+        var field = new TextBox { Text = current, AcceptsReturn = true, MinHeight = 72, TextWrapping = TextWrapping.Wrap, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        if (model.Settings.PrivacyMode) field.Visibility = Visibility.Collapsed;
+        field.TextChanged += (_, _) => Save(s => s.Client.SetCallLinks(CallLinkSplit.Split(field.Text), origin));
+        field.LostFocus += (_, _) => Save(s => s.Client.PlaceCallLinksByDomain(CallLinkSplit.Split(field.Text), origin), rerender: true);
+        panel.Children.Add(Ui.Row(L("Ссылки на звонки"), model.Settings.PrivacyMode ? Secret(current, v => Save(s => s.Client.SetCallLinks(CallLinkSplit.Split(v), origin))) : field));
+        panel.Children.Add(Ui.Row(L("Режим ссылок"), Ui.Choice(VkLinkMode.Normalize(server.Client.LinkMode), [
+            (VkLinkMode.Single, L("Одна")),
+            (VkLinkMode.Parallel, L("Параллельно")),
+            (VkLinkMode.Fallback, L("Запасные")),
+        ], v => Save(s => s.Client.LinkMode = v, rerender: true))));
+        if (VkLinkMode.Normalize(server.Client.LinkMode) == VkLinkMode.Parallel)
+        {
+            var count = Math.Max(server.Client.SavedCallLinks().Count, 1);
+            panel.Children.Add(Ui.Row(L("Сколько сразу"), Number(Math.Min(server.Client.ParallelLinkLimit, count), 1, count, v => Save(s => s.Client.ParallelLinkLimit = v))));
+        }
+        return panel;
+    }
+
+    UIElement OkAccountRow()
+    {
+        var signedIn = OkAccount.HasAccount(model.Store.Directory);
+        var buttons = new WrapPanel { Orientation = Orientation.Horizontal };
+        if (!signedIn) buttons.Children.Add(Ui.Button(L("Войти через OK"), () => model.PromptOkLogin(), accent: true));
+        else buttons.Children.Add(Ui.Button(L("Выйти из OK"), () => _ = model.SignOutOkAsync()));
+        return buttons;
     }
 
     public void Dispose() => model.PropertyChanged -= OnModelChanged;

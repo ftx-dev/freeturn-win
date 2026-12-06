@@ -32,6 +32,7 @@ public static class CoreConfig
             },
             ["peer"] = c.ServerAddress,
             ["provider"] = c.Provider,
+            ["providerOrigin"] = ProviderOrigin.Normalize(c.ProviderOrigin),
             // Локальный порт - для WG/AWG внутри движка; своего туннеля ядро не поднимает.
             ["proxy"] = new JsonObject { ["listen"] = $"127.0.0.1:{listenPort}", ["mode"] = "udp" },
             // Мимо туннеля сокеты ядра уводит привязка к интерфейсу, а не маршруты.
@@ -45,15 +46,24 @@ public static class CoreConfig
                 ["port"] = "",
                 ["transport"] = c.UseUdp ? "udp" : "tcp",
             },
-            // Ядро 5.0.0 принимает только эти ключи. Сессия VK живёт в vk_session.json, не здесь.
-            ["vk"] = new JsonObject
-            {
-                ["links"] = Array(direct || string.IsNullOrWhiteSpace(c.CallLink) ? [] : [c.CallLink]),
-                ["platform"] = "desktop",
-                ["streamsPerCred"] = c.StreamsPerCred > 0 ? c.StreamsPerCred : DefaultThreads,
-            },
+            ["vk"] = VkSection(c, direct),
         };
+        // Прямой режим origin не принимает: ядро отвергает пару direct + providerOrigin.
+        if (direct) config.Remove("providerOrigin");
         return config.ToJsonString();
+    }
+
+    static JsonObject VkSection(ClientConfig c, bool direct)
+    {
+        var vk = new JsonObject
+        {
+            ["links"] = Array(direct ? [] : c.LinksSentToCore().Where(s => !string.IsNullOrWhiteSpace(s))),
+            ["platform"] = "desktop",
+            ["streamsPerCred"] = c.StreamsPerCred > 0 ? c.StreamsPerCred : DefaultThreads,
+        };
+        if (!direct && c.ProviderOrigin == ProviderOrigin.Telemost && c.TelemostPerf != TelemostPerf.Balanced)
+            vk["telemostPerf"] = c.TelemostPerf;
+        return vk;
     }
 
     internal static JsonArray Array(IEnumerable<string> items) => [.. items.Select(i => (JsonNode)JsonValue.Create(i)!)];

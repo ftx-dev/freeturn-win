@@ -28,20 +28,37 @@ public sealed record FreeturnLink
     public string DnsServers { get; init; } = "";
     public bool ManualCaptcha { get; init; }
     public string Name { get; init; } = "";
-    /// <summary>Ссылка на звонок владельца - опционально.</summary>
+    /// <summary>Ссылка на звонок владельца - опционально. Первая из списка.</summary>
     public string CallLink { get; init; } = "";
+    /// <summary>Несколько ссылок через перевод строки. Пусто - только CallLink. Строка, а не список: сравнение ссылок остаётся по значению.</summary>
+    public string CallLinksText { get; init; } = "";
     public string WgConf { get; init; } = "";
 
     public const string Scheme = "freeturn://";
+    public const string SchemeMulti = "freeturnx://";
     public const int Version = 1;
 
-    public static bool LooksLikeLink(string raw) => raw.Trim().StartsWith(Scheme, StringComparison.OrdinalIgnoreCase);
+    public IReadOnlyList<string> AllCallLinks()
+    {
+        var many = CallLinksText.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (many.Length > 0) return many;
+        return string.IsNullOrWhiteSpace(CallLink) ? [] : [CallLink.Trim()];
+    }
+
+    public static bool LooksLikeLink(string raw)
+    {
+        var text = raw.Trim();
+        return text.StartsWith(SchemeMulti, StringComparison.OrdinalIgnoreCase)
+            || text.StartsWith(Scheme, StringComparison.OrdinalIgnoreCase);
+    }
 
     public static FreeturnLink Parse(string raw)
     {
         var trimmed = raw.Trim();
-        if (!LooksLikeLink(trimmed)) throw new LinkException(LinkError.InvalidScheme);
-        var payload = trimmed[Scheme.Length..].TrimEnd('=');
+        var multi = trimmed.StartsWith(SchemeMulti, StringComparison.OrdinalIgnoreCase);
+        var single = trimmed.StartsWith(Scheme, StringComparison.OrdinalIgnoreCase);
+        if (!multi && !single) throw new LinkException(LinkError.InvalidScheme);
+        var payload = trimmed[(multi ? SchemeMulti.Length : Scheme.Length)..].TrimEnd('=');
         if (payload.Length == 0) throw new LinkException(LinkError.EmptyPayload);
 
         JsonObject o;
@@ -62,12 +79,18 @@ public sealed record FreeturnLink
         if (provider.Length == 0) throw new LinkException(LinkError.MissingProvider);
         var peer = Str(o, "peer");
         if (peer.Length == 0) throw new LinkException(LinkError.MissingPeer);
+        var listed = o["links"] as JsonArray;
+        var links = listed?.Select(n => n?.GetValue<string>() ?? "").Select(s => s.Trim()).Where(s => s.Length > 0 && !ProviderOrigin.IsForeign(s)).ToArray() ?? [];
+        var vk = Str(o, "vk");
+        if (ProviderOrigin.IsForeign(vk)) vk = "";
+        if (vk.Length == 0) vk = links.FirstOrDefault() ?? "";
         return new FreeturnLink
         {
             Provider = provider, Peer = peer, Transport = Str(o, "transport"), Mode = Str(o, "mode"), Bond = Bool(o, "bond"),
             ObfProfile = Str(o, "obf"), ObfKey = Str(o, "key"), ObfTimingMs = Int(o, "timing"), N = Int(o, "n"),
             StreamsPerCred = Int(o, "spc"), ClientId = Str(o, "cid"), DnsMode = Str(o, "dns"), DnsServers = Str(o, "dnss"),
-            ManualCaptcha = Bool(o, "mcap"), Name = Str(o, "name"), CallLink = Str(o, "vk"), WgConf = Str(o, "wg"),
+            ManualCaptcha = Bool(o, "mcap"), Name = Str(o, "name"), CallLink = vk,
+            CallLinksText = string.Join('\n', links), WgConf = Str(o, "wg"),
         };
     }
 
@@ -105,7 +128,7 @@ public static class ImportPlanner
 {
     public static ImportDraft Draft(FreeturnLink link, IReadOnlyList<Server> existing)
     {
-        if (!Provider.Values.Contains(link.Provider)) throw new ImportException(ImportError.UnknownProvider);
+        if (!ProviderOrigin.IsKnownProvider(link.Provider)) throw new ImportException(ImportError.UnknownProvider);
         // TCP-режим для Xray работает только через локальный порт, которого в клиенте нет.
         if (link.Mode == "tcp" || link.Bond) throw new ImportException(ImportError.TcpModeUnsupported);
         if (link.ObfProfile.Length > 0 && link.ObfProfile != ObfProfile.None &&
@@ -120,7 +143,7 @@ public static class ImportPlanner
             link.CallLink.Trim(),
             existing.Any(s => string.Equals(s.Client.ServerAddress, link.Peer, StringComparison.OrdinalIgnoreCase)),
             conf.Length > 0 && existing.Any(s => s.Client.WireGuardConfig.Trim() == conf),
-            link.Provider == Provider.Relay,
+            link.Provider != Provider.Direct,
             conf.Length == 0);
     }
 
@@ -128,11 +151,14 @@ public static class ImportPlanner
     {
         var link = draft.Link;
         var conf = link.WgConf.Trim();
+        var typed = callLink.Trim();
+        var incoming = typed == link.CallLink.Trim() ? link.AllCallLinks().ToList() : CallLinkSplit.Split(typed).ToList();
+        if (incoming.Count == 0 && typed.Length > 0) incoming.Add(typed);
         var client = new ClientConfig
         {
             ServerAddress = link.Peer,
-            CallLink = callLink.Trim(),
-            Provider = link.Provider,
+            Provider = link.Provider == Provider.Direct ? Provider.Direct : Provider.Relay,
+            ProviderOrigin = ProviderOrigin.FromWire(link.Provider) ?? ProviderOrigin.From(incoming.FirstOrDefault() ?? "") ?? ProviderOrigin.Vk,
             UseUdp = link.Transport == "udp",
             TunnelTransport = conf.Length == 0 ? TunnelTransport.None : TunnelTransport.WireGuard,
             WireGuardConfig = conf,
@@ -143,6 +169,7 @@ public static class ImportPlanner
         if (link.N > 0) client.Threads = link.N;
         if (link.StreamsPerCred > 0) client.StreamsPerCred = link.StreamsPerCred;
         if (link.DnsMode is "auto" or "plain" or "doh") client.DnsMode = link.DnsMode;
+        if (client.IsRelay && incoming.Count > 0) client.PlaceCallLinksByDomain(incoming, client.ProviderOrigin);
 
         var opts = new ServerOpts
         {

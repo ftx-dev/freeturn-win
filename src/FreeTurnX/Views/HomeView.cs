@@ -251,11 +251,19 @@ public sealed class HomeView : UserControl, IDisposable
 
     static string ProviderSummary(Server s, ConnectionState state)
     {
-        var text = s.Client.Provider == Provider.Direct ? L("Напрямую") : L("Через релей");
+        var text = s.Client.Provider == Provider.Direct ? L("Напрямую") : ServiceName(s.Client.ProviderOrigin);
         if (s.Client.Provider != Provider.Direct && state is ConnectionState.Connected { Total: > 0 } c) text += $" · {c.Streams}/{c.Total} {L("потоков")}";
         if (s.Client.Provider != Provider.Direct && state is ConnectionState.Connecting { Total: > 0 } g) text += $" · {g.Streams}/{g.Total} {L("потоков")}";
         return text;
     }
+
+    static string ServiceName(string origin) => ProviderOrigin.Normalize(origin) switch
+    {
+        ProviderOrigin.Ok => "OK",
+        ProviderOrigin.Telemost => L("Яндекс"),
+        ProviderOrigin.Workspace => "WorkSpace",
+        _ => "VK",
+    };
 
     UIElement Failure(ConnectionFailure reason)
     {

@@ -21,6 +21,7 @@ public abstract record CoreEvent
     /// <summary>Ядру нужны куки аккаунта VK. Сама строка Cookie в это событие не входит.</summary>
     public sealed record VkAuth : CoreEvent;
     public sealed record VkStatus(bool Active) : CoreEvent;
+    public sealed record OkStatus(bool Active) : CoreEvent;
     /// <summary>Процесс ядра завершился.</summary>
     public sealed record Exited : CoreEvent;
 
@@ -54,6 +55,7 @@ public abstract record CoreEvent
             case "error": return new Error(Str("cmd"), Str("err"));
             case "vkAuth": return new VkAuth();
             case "vkStatus": return new VkStatus(Bool("active"));
+            case "okStatus": return new OkStatus(Bool("active"));
             case "vkCookies": return null;
             default: return null;
         }
@@ -75,6 +77,8 @@ public abstract record CoreCommand
     public sealed record VkSet(string Cookies, string UserAgent) : CoreCommand;
     public sealed record VkClear : CoreCommand;
     public sealed record VkCancel : CoreCommand;
+    public sealed record OkSet(string Cookies, string UserAgent) : CoreCommand;
+    public sealed record OkClear : CoreCommand;
 
     public string Encoded() => (this switch
     {
@@ -86,6 +90,8 @@ public abstract record CoreCommand
         VkSet s => new JsonObject { ["cmd"] = "vkSet", ["cookies"] = s.Cookies, ["ua"] = s.UserAgent },
         VkClear => new JsonObject { ["cmd"] = "vkClear" },
         VkCancel => new JsonObject { ["cmd"] = "vkCancel" },
+        OkSet s => new JsonObject { ["cmd"] = "okSet", ["cookies"] = s.Cookies, ["ua"] = s.UserAgent },
+        OkClear => new JsonObject { ["cmd"] = "okClear" },
         _ => throw new InvalidOperationException(),
     }).ToJsonString();
 }
